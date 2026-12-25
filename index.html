@@ -230,6 +230,10 @@ const CFG_KEY = 'my-tuition-sync-v1';        // web app URL + passcode for this 
 const OUT_KEY = 'my-tuition-outbox-v1';      // changes not yet saved to the sheet
 const SORT_KEY = 'my-tuition-class-sort';    // newest or oldest first, per device
 const SV_KEY = 'my-tuition-server-v';        // Apps Script version last seen
+const STAMP_KEY = 'my-tuition-stamp';        // change stamp of the sheet data this device has
+const BATCH_KEY = 'my-tuition-batch';        // the Apps Script can take many changes in one request
+const BATCH_MAX = 25;                        // changes sent per request
+const FULL_EVERY = 15 * 60 * 1000;           // full download at least this often, to catch edits made in the sheet by hand
 const MAX_FILE = 10 * 1024 * 1024;
 const DAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const SHORT = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
@@ -290,6 +294,11 @@ let outbox = readJSON(OUT_KEY) || [];
 let sync = { state:'ok', msg:'' };
 let remote = { checked:false, err:'' };
 let seq = 0, flushP = null, refreshing = false;
+let stamp = readJSON(STAMP_KEY), batchOK = readJSON(BATCH_KEY)===true, lastFull = 0;
+const setStamp = v => { stamp = v || null; writeJSON(STAMP_KEY, stamp); };
+const setBatch = v => { batchOK = !!v; writeJSON(BATCH_KEY, batchOK); };
+/* The updated Apps Script sends a change stamp with every full download. */
+function gotLoad(j){ setStamp(j.stamp); setBatch(!!j.stamp); lastFull = Date.now(); }
 
 async function api(action, data={}, c=cfg){
   let res;
@@ -301,8 +310,9 @@ async function api(action, data={}, c=cfg){
   try { j = await res.json(); }
   catch(e){ const er=new Error('The web app didn’t send back data. Check it’s deployed with access for “Anyone”'); er.server=true; throw er; }
   if (!j.ok){
-    const er=new Error(/^Unknown action/.test(j.error||'') ? 'Your Apps Script is out of date. Paste in the new Code.gs and deploy a new version' : (j.error||'Unknown error'));
-    er.server=true; throw er;
+    const unknown = /^Unknown action/.test(j.error||'');
+    const er=new Error(unknown ? 'Your Apps Script is out of date. Paste in the new Code.gs and deploy a new version' : (j.error||'Unknown error'));
+    er.server=true; er.unknown=unknown; throw er;
   }
   return j;
 }
@@ -312,26 +322,51 @@ function push(action, data){
   seq++; writeJSON(OUT_KEY, outbox); flush();
 }
 function flush(){ if (!flushP) flushP = doFlush().finally(()=>{ flushP=null; }); return flushP; }
+/* Sends waiting changes. With the updated Apps Script, up to 25 go in one request. */
 async function doFlush(){
   if (!cfg) return false;
   while (outbox.length){
     setSync('saving');
-    try { await api(outbox[0].action, outbox[0]); }
-    catch(e){ setSync(e.server?'error':'offline', e.server?e.message:''); return false; }
-    outbox.shift(); writeJSON(OUT_KEY, outbox);
+    try {
+      if (batchOK){
+        const j = await api('batch', {ops: outbox.slice(0, BATCH_MAX)});
+        const done = Number(j.done||0);
+        if (done){ outbox.splice(0, done); writeJSON(OUT_KEY, outbox); }
+        // we were up to date before these changes, so the sheet now matches this device
+        if (j.stamp && stamp && j.before===stamp) setStamp(j.stamp);
+        if (j.error){ const er=new Error(j.error); er.server=true; throw er; }
+      } else {
+        await api(outbox[0].action, outbox[0]);
+        outbox.shift(); writeJSON(OUT_KEY, outbox); setStamp(null);
+      }
+    }
+    catch(e){
+      if (e.unknown && batchOK){ setBatch(false); continue; }   // Apps Script went back to the old version
+      setSync(e.server?'error':'offline', e.server?e.message:''); return false;
+    }
   }
   setSync('ok'); return true;
 }
-async function refresh(){
+/* Gets other devices' changes. Normally it only asks whether anything changed,
+   and downloads everything only when something did (or every 15 minutes, or on "Sync now"). */
+async function refresh(force=false){
   if (!cfg || refreshing) return;
   refreshing = true;
   try {
     if (!(await flush())){ firstLoadFailed(); return; }
-    const s0 = seq; setSync('loading');
+    const s0 = seq;
+    setSync('loading');
+    if (!force && remote.checked && batchOK && stamp && Date.now()-lastFull < FULL_EVERY){
+      let c;
+      try { c = await api('changed'); }
+      catch(e){ setSync(e.server?'error':'offline', e.server?e.message:''); return; }
+      if (c.stamp === stamp){ setSync(outbox.length?'saving':'ok'); if (outbox.length) flush(); return; }
+    }
     let j;
     try { j = await api('load'); setServerV(j.version); }
     catch(e){ setSync(e.server?'error':'offline', e.server?e.message:''); firstLoadFailed(); return; }
     if (seq !== s0 || outbox.length){ flush(); return; }
+    gotLoad(j);
     const before = JSON.stringify(S);
     S = normal(j.data); save();
     const first = !remote.checked; remote = { checked:true, err:'' };
@@ -684,7 +719,7 @@ async function connect(e){
   try {
     const j = await api('load', {}, {url, key});
     if (j.data && !('materials' in j.data)) { const er=new Error('That URL belongs to a different app (it looks like the music one). Use the web app URL from your tuition Sheet'); er.server=true; throw er; }
-    cfg = {url, key}; writeJSON(CFG_KEY, cfg); setServerV(j.version);
+    cfg = {url, key}; writeJSON(CFG_KEY, cfg); setServerV(j.version); gotLoad(j);
     const d = normal(j.data);
     if (!Object.keys(d.students).length && stuList().length){
       outbox = [clone({action:'replaceAll', data:S})]; writeJSON(OUT_KEY, outbox);
@@ -945,14 +980,14 @@ const A = {
     if (sync.state==='error'){
       openModal({title:'Not saving to the sheet', body:`<p>${esc(sync.msg)}.</p><p class="hint" style="margin-top:8px">Your changes are kept on this device and will be sent once this is fixed.</p>`,
         left:`<button type="button" class="btn" data-act="syncNow">Try again</button>`});
-    } else { refresh(); }
+    } else { refresh(true); }
   },
-  syncNow: () => { close(); toast('Syncing…'); refresh(); },
-  retry: () => { remote.err=''; render(); refresh(); },
+  syncNow: () => { close(); toast('Syncing…'); refresh(true); },
+  retry: () => { remote.err=''; render(); refresh(true); },
   disconnect: () => {
     const n = outbox.length;
     confirmBox('Disconnect this device? Your records stay in the Google Sheet.'+(n?` <b>${n} change${n===1?'':'s'} not yet saved to the sheet will be lost.</b>`:''), 'Disconnect', ()=>{
-      cfg=null; writeJSON(CFG_KEY, null); outbox=[]; writeJSON(OUT_KEY, outbox);
+      cfg=null; writeJSON(CFG_KEY, null); outbox=[]; writeJSON(OUT_KEY, outbox); setStamp(null); setBatch(false);
       S=EMPTY(); save(); remote={checked:false, err:''}; setSync('ok'); location.hash=''; render();
     });
   },
@@ -974,7 +1009,7 @@ function restore(e){
 document.addEventListener('click', e => { const el=e.target.closest('[data-act]'); if(!el||!A[el.dataset.act]) return; e.preventDefault(); A[el.dataset.act](el.dataset); });
 
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-window.addEventListener('online', refresh);
+window.addEventListener('online', () => refresh());
 setInterval(() => { if (!document.hidden) refresh(); }, 60000);
 
 render();
