@@ -202,12 +202,16 @@ dt{color:var(--muted)} dd{margin:0;font-weight:700;text-align:right;white-space:
 .fld textarea{resize:vertical}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media (max-width:460px){.row{grid-template-columns:1fr}}
+.row.times{grid-template-columns:1fr 1fr}
 .seg{display:flex;gap:6px;flex-wrap:wrap}
 .seg label{border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;font-weight:700;font-size:.9rem}
 .seg input{position:absolute;opacity:0;pointer-events:none}
 .seg label:has(input:checked){background:var(--ink);color:var(--surface);border-color:var(--ink)}
 .seg label:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
 .hint{color:var(--muted);font-size:.86rem}
+.hint.bad{color:var(--red)}
+#dur{margin-top:-4px}
+#dur:empty{display:none}
 #toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%) translateY(20px);background:var(--ink);color:var(--surface);padding:10px 18px;border-radius:10px;font-weight:700;opacity:0;pointer-events:none;transition:.2s;z-index:80}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 @media (prefers-reduced-motion: reduce){*{transition:none!important}}
@@ -233,6 +237,7 @@ const WEEK = [1,2,3,4,5,6,0];                // Monday first in forms
 const METHODS = ['UPI','Cash','Bank Transfer'];
 const TYPES = ['Textbook','Notes','Worksheet','Question paper','Other'];
 const COMMON = ['Maths','Science','Physics','Chemistry','Biology','English','Hindi','Bengali','Social Science','History','Geography','Computer','EVS'];
+const DEFAULT_LEN = 60;                      // minutes, when nothing else says how long a class is
 const EMPTY = () => ({ students:{}, classes:{}, materials:{}, fees:{} });
 let S = EMPTY();
 let homeTab = 'students', stuTab = 'classes', rq = '', cq = '', mq = '', subj = '', showPast = false, feeMonth = null;
@@ -253,6 +258,13 @@ const fmtDay = s => s ? parseD(s).toLocaleDateString('en-IN',{weekday:'short',da
 const dayLabel = s => s===today() ? 'Today' : s===addDays(today(),1) ? 'Tomorrow' : fmtDay(s);
 const fmtMonth = ym => new Date(ym+'-01T00:00:00').toLocaleDateString('en-IN',{month:'long',year:'numeric'});
 const fmtTime = t => t ? new Date('1970-01-01T'+t+':00').toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'}) : '';
+/* times: "17:30" <-> minutes since midnight */
+const toMin = t => { const m=/^(\d{1,2}):(\d{2})/.exec(t||''); return m ? Number(m[1])*60+Number(m[2]) : null; };
+const fromMin = n => { n=((n%1440)+1440)%1440; return p2(Math.floor(n/60))+':'+p2(n%60); };
+const lenOf = (a,b) => { const s=toMin(a), e=toMin(b); return s!=null && e!=null && e>s ? e-s : null; };
+const fmtMins = n => { const h=Math.floor(n/60), m=n%60; return [h?h+' hr':'', m?m+' min':''].filter(Boolean).join(' ') || '0 min'; };
+const durText = (a,b) => { const n=lenOf(a,b); return n ? fmtMins(n) : ''; };
+const fmtRange = (a,b) => !a ? '' : fmtTime(a)+(lenOf(a,b) ? ' to '+fmtTime(b) : '');
 const inr = n => '₹' + Number(n||0).toLocaleString('en-IN');
 const nextMonth = ym => { const [y,m]=ym.split('-').map(Number); return m===12 ? (y+1)+'-01' : y+'-'+p2(m+1); };
 const prevMonth = ym => { const [y,m]=ym.split('-').map(Number); return m===1 ? (y-1)+'-12' : y+'-'+p2(m-1); };
@@ -381,9 +393,12 @@ function nextClass(st){
   const t = today(), days = daysOf(st);
   if (st.next && st.next.date >= t && !hasClassOn(st.id, st.next.date)) return {...st.next, custom:true};
   if (!days.length) return null;
-  for (let i=0;i<8;i++){ const d=addDays(t,i); if (days.includes(parseD(d).getDay()) && !hasClassOn(st.id,d)) return {date:d, time:st.time, custom:false}; }
+  for (let i=0;i<8;i++){ const d=addDays(t,i); if (days.includes(parseD(d).getDay()) && !hasClassOn(st.id,d)) return {date:d, time:st.time, endTime:st.endTime, custom:false}; }
   return null;
 }
+/* How long this student's class usually is, in minutes */
+const usualLen = st => lenOf(st.time, st.endTime) || (classesOf(st.id).map(c=>lenOf(c.time,c.endTime)).find(Boolean)) || DEFAULT_LEN;
+const minsIn = (st,m) => classesOf(st.id).filter(c=>String(c.date).slice(0,7)===m).reduce((t,c)=>t+(lenOf(c.time,c.endTime)||0),0);
 const endMonth = st => { const t=thisMonth(); return st.leftDate && st.leftDate.slice(0,7)<t ? st.leftDate.slice(0,7) : t; };
 const inMonth = (st,m) => (st.joinDate||today()).slice(0,7)<=m && (!st.leftDate || st.leftDate.slice(0,7)>=m);
 function monthsOf(st){
@@ -400,7 +415,7 @@ function feeInfo(st,m){
 const pendingOf = st => monthsOf(st).reduce((s,m)=>s+feeInfo(st,m).bal,0);
 const tone = s => s==='Paid'?'good':s==='Part paid'?'warn':'bad';
 const daysText = st => { const d=daysOf(st); return d.length===7 ? 'Every day' : joinList(WEEK.filter(x=>d.includes(x)).map(x=>SHORT[x])); };
-const usual = st => daysOf(st).length ? daysText(st)+(st.time?' at '+fmtTime(st.time):'') : 'No fixed days';
+const usual = st => daysOf(st).length ? daysText(st)+(st.time?' at '+fmtRange(st.time,st.endTime):'') : 'No fixed days';
 const gradeLine = st => [st.grade, st.board].filter(Boolean).join(', ');
 
 /* ---------- attachments ---------- */
@@ -472,6 +487,27 @@ window.addEventListener('hashchange', () => { stuTab='classes'; cq=''; mq=''; su
 const fld = (name,label,val='',type='text',extra='') => `<label class="fld"><span>${label}</span><input name="${name}" type="${type}" value="${esc(val)}" ${extra}></label>`;
 const area = (name,label,val='',rows=3,ph='') => `<label class="fld"><span>${label}</span><textarea name="${name}" rows="${rows}" placeholder="${esc(ph)}">${esc(val)}</textarea></label>`;
 const subjList = st => `<datalist id="subjs">${uniq([...usedSubjects(st), ...COMMON]).map(x=>`<option>${esc(x)}</option>`).join('')}</datalist>`;
+/* From / To time fields, with the class length shown underneath */
+const timesHTML = (from, to, a='From', b='To') => `<div class="row times">${fld('time',a,from,'time')}${fld('endTime',b,to,'time')}</div><p class="hint" id="dur" aria-live="polite"></p>`;
+/* Moving the start time moves the end time with it, so the class keeps its length. */
+function timeWire(len){
+  const fT=$('#mf [name="time"]'), fE=$('#mf [name="endTime"]'), du=$('#dur');
+  if (!fT || !fE) return;
+  let gap = lenOf(fT.value, fE.value) || len;
+  const show = () => {
+    const t = durText(fT.value, fE.value), bad = fT.value && fE.value && !t;
+    du.textContent = t ? 'Class length: '+t : bad ? 'The end time is before the start time' : '';
+    du.classList.toggle('bad', !!bad);
+  };
+  fT.oninput = () => { if (fT.value && gap) fE.value = fromMin(toMin(fT.value)+gap); show(); };
+  fE.oninput = () => { gap = lenOf(fT.value, fE.value) || gap; show(); };
+  show();
+}
+const timesOk = v => {
+  if (v.endTime && !v.time){ toast('Enter the start time too'); return false; }
+  if (v.time && v.endTime && !lenOf(v.time, v.endTime)){ toast('The end time must be after the start time'); return false; }
+  return true;
+};
 let onCancel = null;   // runs when a form is closed without saving
 function openModal({title, body, ok='Save', onSave, left='', cancel=null}){
   onCancel = cancel;
@@ -496,7 +532,8 @@ function putStudent(st){ S.students[st.id]=st; save(); push('putStudent', {stude
 
 function studentForm(st){
   const last = stuList().slice(-1)[0];
-  const s = st || {name:'', grade:'', board:last?.board||'', school:'', subjects:'', phone:'', guardian:'', guardianPhone:'', joinDate:today(), fee:last?.fee||1500, days:[], time:last?.time||'17:00', notes:''};
+  const t0 = last?.time||'17:00';
+  const s = st || {name:'', grade:'', board:last?.board||'', school:'', subjects:'', phone:'', guardian:'', guardianPhone:'', joinDate:today(), fee:last?.fee||1500, days:[], time:t0, endTime:last?.endTime||fromMin(toMin(t0)+DEFAULT_LEN), notes:''};
   const sd = daysOf(s);
   openModal({ title: st?'Edit student':'Add a student', ok: st?'Save changes':'Add student',
     body: `${fld('name','Student name',s.name)}
@@ -507,10 +544,11 @@ function studentForm(st){
       ${fld('phone','Student’s phone <em>(optional)</em>',s.phone,'tel')}
       <div class="row">${fld('joinDate','Joined on',s.joinDate,'date')}${fld('fee','Monthly fee (₹)',s.fee,'number','min="0" step="1" inputmode="numeric"')}</div>
       <div class="fld"><span>Class days</span><div class="seg">${WEEK.map(i=>`<label><input type="checkbox" name="days" value="${i}" ${sd.includes(i)?'checked':''}>${SHORT[i]}</label>`).join('')}</div></div>
-      ${fld('time','Usual time',s.time,'time')}
+      ${timesHTML(s.time, s.endTime||'', 'Usual start time', 'Usual end time')}
       ${area('notes','Notes <em>(optional)</em>',s.notes,3,'Weak in algebra. Exams in March.')}`,
     onSave: (v, fd) => {
       if (!v.name.trim()){ toast('Enter the student’s name'); return false; }
+      if (!timesOk(v)) return false;
       const rec = { id: st?.id || uid(), next: st?.next || null, leftDate: st?.leftDate || '', ...v,
         name:v.name.trim(), grade:v.grade.trim(), board:v.board.trim(), school:v.school.trim(),
         subjects: subjectsOf({subjects:v.subjects}).join(', '), fee:Number(v.fee||0), days: fd.getAll('days').map(Number) };
@@ -518,6 +556,7 @@ function studentForm(st){
       if (st){ toast('Saved'); render(); }
       else { toast(rec.name+' added'); location.hash='student-'+rec.id; }
     }});
+  timeWire(lenOf(s.time, s.endTime) || DEFAULT_LEN);
 }
 const partHTML = p => `<div class="part"><div class="phead"><span class="pnum">Subject</span><button type="button" class="btn ghost sm danger" data-rmpart>Remove</button></div>
   <div class="row"><label class="fld"><span>Subject</span><input data-f="subject" list="subjs" autocomplete="off" value="${esc(p.subject)}"></label>
@@ -525,13 +564,17 @@ const partHTML = p => `<div class="part"><div class="phead"><span class="pnum">S
   <label class="fld"><span>What we did</span><textarea data-f="did" rows="5" placeholder="Explained solving equations with variables on both sides. Did Ex 4.2, Q1 to 8.">${esc(p.did)}</textarea></label>
   <label class="fld"><span>Homework <em>(optional)</em></span><textarea data-f="homework" rows="2" placeholder="Ex 4.2, Q9 to 15">${esc(p.homework)}</textarea></label></div>`;
 function classForm(st, c){
-  const nc = nextClass(st), prev = classesOf(st.id)[0];
+  const nc = nextClass(st), prev = classesOf(st.id)[0], len = usualLen(st);
   const first = subj || (subjectsOf(st).length===1 ? subjectsOf(st)[0] : prev ? partsOf(prev)[0].subject : '') || '';
-  const d = c || {id:uid(), studentId:st.id, date:today(), time:(nc && nc.date===today() ? nc.time : st.time) || '', notes:'', files:[]};
+  const todays = nc && nc.date===today();
+  const t0 = (todays ? nc.time : st.time) || '';
+  const e0 = todays && lenOf(nc.time, nc.endTime) ? nc.endTime : t0 ? fromMin(toMin(t0)+len) : '';
+  const d = c || {id:uid(), studentId:st.id, date:today(), time:t0, endTime:e0, notes:'', files:[]};
   const parts0 = c ? partsOf(c) : [{subject:first, chapter:'', did:'', homework:''}];
   let w;
   openModal({ title: c?'Edit class':'Add a class for '+esc(st.name), ok: c?'Save changes':'Save class',
-    body: `${subjList(st)}<div class="row">${fld('date','Date',d.date,'date')}${fld('time','Time',d.time,'time')}</div>
+    body: `${subjList(st)}${fld('date','Date',d.date,'date')}
+      ${timesHTML(d.time, d.endTime||'')}
       <div class="parts" id="parts">${parts0.map(partHTML).join('')}</div>
       <div><button type="button" class="btn sm" id="addpart">+ Add another subject</button></div>
       ${area('notes','Notes for next time <em>(optional)</em>',d.notes,2,'Check homework, then word problems')}
@@ -541,6 +584,7 @@ function classForm(st, c){
     onSave: v => {
       if (w.busy()){ toast('Wait for the upload to finish'); return false; }
       if (!v.date){ toast('Choose a date'); return false; }
+      if (!timesOk(v)) return false;
       const parts = [...document.querySelectorAll('#parts .part')].map(b=>{ const g=k=>b.querySelector(`[data-f="${k}"]`).value.trim();
         return {subject:g('subject'), chapter:g('chapter'), did:g('did'), homework:g('homework')}; }).filter(p=>p.subject||p.chapter||p.did||p.homework);
       if (!parts.length){ toast('Write what you did in this class'); return false; }
@@ -549,13 +593,14 @@ function classForm(st, c){
         if (!p.did){ toast('Write what you did in '+p.subject); return false; }
       }
       const files = w.commit();
-      S.classes[d.id] = {id:d.id, studentId:st.id, date:v.date, time:v.time, notes:v.notes, parts, ...flatten(parts), files};
+      S.classes[d.id] = {id:d.id, studentId:st.id, date:v.date, time:v.time, endTime:v.endTime||'', notes:v.notes, parts, ...flatten(parts), files};
       save(); push('putClass', {cls:S.classes[d.id]});
       toast(c?'Class updated':'Class saved'); render();
     }});
   const box = $('#parts');
   $('#addpart').onclick = () => { box.insertAdjacentHTML('beforeend', partHTML({subject:'',chapter:'',did:'',homework:''})); box.lastElementChild.querySelector('input').focus(); };
   box.onclick = e => { const b=e.target.closest('[data-rmpart]'); if (b && box.children.length>1) b.closest('.part').remove(); };
+  timeWire(lenOf(d.time, d.endTime) || len);
   w = attachWire(st, d.files||[]);
 }
 function materialForm(st, m){
@@ -580,13 +625,18 @@ function materialForm(st, m){
   w = attachWire(st, d.files||[]);
 }
 function nextForm(st){
-  const nc = nextClass(st) || {date:today(), time:st.time||''};
+  const len = usualLen(st);
+  const nc = nextClass(st) || {date:today(), time:st.time||'', endTime:st.endTime||''};
+  const e0 = lenOf(nc.time, nc.endTime) ? nc.endTime : nc.time ? fromMin(toMin(nc.time)+len) : '';
   openModal({ title:'Next class for '+esc(st.name), ok:'Save',
-    body: `<div class="row">${fld('date','Date',nc.date,'date')}${fld('time','Time',nc.time,'time')}</div>
+    body: `${fld('date','Date',nc.date,'date')}
+      ${timesHTML(nc.time||'', e0)}
       <p class="hint">Change this whenever a class moves. Once that class is recorded, it goes back to the usual days.</p>`,
     left: st.next ? `<button type="button" class="btn ghost" data-act="resetNext" data-id="${st.id}">Use usual days</button>` : '',
     onSave: v => { if(!v.date){ toast('Choose a date'); return false; }
-      putStudent({...st, next:{date:v.date, time:v.time}}); toast('Next class set'); render(); }});
+      if (!timesOk(v)) return false;
+      putStudent({...st, next:{date:v.date, time:v.time, endTime:v.endTime||''}}); toast('Next class set'); render(); }});
+  timeWire(lenOf(nc.time, e0) || len);
 }
 function feeForm(st, m){
   const f = feeInfo(st, m), k = fk(st.id, m);
@@ -657,7 +707,7 @@ function viewLoading(){
 /* ---------- home ---------- */
 function stuRow(s){
   const cm = thisMonth(), n = nextClass(s), f = inMonth(s,cm) ? feeInfo(s,cm) : null, sub = subjectsOf(s);
-  const info = s.leftDate ? 'Left on '+fmtDate(s.leftDate) : n ? 'Next class '+dayLabel(n.date)+(n.time?', '+fmtTime(n.time):'') : 'No class days set';
+  const info = s.leftDate ? 'Left on '+fmtDate(s.leftDate) : n ? 'Next class '+dayLabel(n.date)+(n.time?', '+fmtRange(n.time,n.endTime):'') : 'No class days set';
   return `<a class="stu" href="#student-${s.id}"><span class="nm">${esc(s.name)}${gradeLine(s)?`<small>${esc(gradeLine(s))}</small>`:''}</span>
     <span class="info">${sub.length?esc(joinList(sub))+'<br>':''}${info}</span>${f?`<span class="pill ${tone(f.status)}">${f.status}</span>`:''}</a>`;
 }
@@ -709,7 +759,7 @@ function viewHome(){
       <h1>My Tuition Classes</h1><p class="sub">${act.length} student${act.length===1?'':'s'}</p></section>
     ${act.length ? `<div class="cards two">
       <div class="card"><span class="lbl">Next class for each student</span>
-        ${up.length ? up.slice(0,6).map(({s,n})=>`<a class="upl" href="#student-${s.id}"><span class="d">${dayLabel(n.date)}</span><span class="t">${fmtTime(n.time)}</span><span class="n">${esc(s.name)}</span></a>`).join('')
+        ${up.length ? up.slice(0,6).map(({s,n})=>`<a class="upl" href="#student-${s.id}"><span class="d">${dayLabel(n.date)}</span><span class="t">${fmtRange(n.time,n.endTime)}</span><span class="n">${esc(s.name)}</span></a>`).join('')
           + (up.length>6?`<span class="muted small">and ${up.length-6} more</span>`:'') : '<span class="muted">No classes in the next 7 days.</span>'}</div>
       <div class="card"><span class="lbl">${fmtMonth(cm)} fees</span>
         <span class="big">${inr(got)} <span class="muted" style="font-family:var(--body);font-weight:400;font-size:1rem">of ${inr(due)}</span></span>
@@ -737,9 +787,9 @@ function listHTML(st){
   const head = `<div class="lhead"><span class="muted small">${list.length} class${list.length===1?'':'es'}${searching||subj?' found':''}</span><span class="grow"></span>
     <button class="btn ghost sm" data-act="sortClasses" data-id="${st.id}" title="Change order">${classSort==='old'?'Oldest first':'Newest first'} ⇅</button>
     ${searching?'':`<button class="btn ghost sm" data-act="expandAll" data-id="${st.id}">${allOpen?'Collapse all':'Expand all'}</button>`}</div>`;
-  return head + list.map(c=>{ const nf=(c.files||[]).length; return `<details class="entry" data-cid="${c.id}" ${searching||openC.has(c.id)?'open':''}>
+  return head + list.map(c=>{ const nf=(c.files||[]).length, dur=durText(c.time,c.endTime); return `<details class="entry" data-cid="${c.id}" ${searching||openC.has(c.id)?'open':''}>
     <summary><span class="tri" aria-hidden="true"></span>
-      <span class="head"><span class="when">${fmtDay(c.date)} <span class="t">${parseD(c.date).getFullYear()}${c.time?', '+fmtTime(c.time):''}</span></span>
+      <span class="head"><span class="when">${fmtDay(c.date)} <span class="t">${parseD(c.date).getFullYear()}${c.time?', '+fmtRange(c.time,c.endTime):''}${dur?' ('+dur+')':''}</span></span>
       <span class="peek">${esc(peek(c))}</span></span>
       ${c.homework||nf?`<span class="flags">${c.homework?'<span class="pill">Homework</span>':''}${nf?`<span class="pill">${nf} file${nf===1?'':'s'}</span>`:''}</span>`:''}</summary>
     <div class="body">
@@ -789,6 +839,7 @@ function stuFeesHTML(st){
 }
 const tel = p => p ? `<a href="tel:${esc(p)}" style="color:inherit">${esc(p)}</a>` : '—';
 function stuDetailsHTML(st){
+  const cm = thisMonth(), mins = minsIn(st, cm);
   return `<div class="panel"><dl>
       <dt>Name</dt><dd>${esc(st.name)}</dd>
       <dt>Class</dt><dd>${esc(st.grade||'—')}</dd>
@@ -803,6 +854,7 @@ function stuDetailsHTML(st){
       <dt>Monthly fee</dt><dd>${inr(st.fee)}</dd>
       <dt>Usual classes</dt><dd>${esc(usual(st))}</dd>
       <dt>Classes so far</dt><dd>${classesOf(st.id).length}</dd>
+      ${mins?`<dt>Time taught in ${fmtMonth(cm)}</dt><dd>${fmtMins(mins)}</dd>`:''}
       ${st.notes?`<dt>Notes</dt><dd style="font-weight:400">${esc(st.notes)}</dd>`:''}
     </dl><div class="btns" style="margin-top:14px"><button class="btn" data-act="editStudent" data-id="${st.id}">Edit details</button>
       ${st.leftDate ? `<button class="btn" data-act="rejoin" data-id="${st.id}">Rejoined</button>` : `<button class="btn" data-act="left" data-id="${st.id}">Student has left</button>`}
@@ -821,7 +873,7 @@ function viewStudent(st){
       <h1>${esc(st.name)}</h1><p class="sub">${esc([gradeLine(st), joinList(subjectsOf(st))].filter(Boolean).join('. ')||'Tuition')}. ${st.leftDate ? 'Left on '+fmtDate(st.leftDate)+'.' : esc(usual(st))+'.'}</p></section>
     <div class="cards">
       <div class="card"><span class="lbl">Next class</span>
-        <span class="big">${st.leftDate?'—':nc?dayLabel(nc.date):'Not set'}</span><span class="muted">${nc&&nc.time?fmtTime(nc.time):''}${nc&&nc.custom?' (changed)':''}</span>
+        <span class="big">${st.leftDate?'—':nc?dayLabel(nc.date):'Not set'}</span><span class="muted">${nc&&nc.time?fmtRange(nc.time,nc.endTime):''}${nc&&nc.custom?' (changed)':''}</span>
         ${st.leftDate?'':`<div class="act"><button class="btn sm" data-act="next" data-id="${st.id}">Change</button>${due?`<button class="btn sm primary" data-act="addClass" data-id="${st.id}">Add class</button>`:''}</div>`}</div>
       <div class="card"><span class="lbl">${showFee?fmtMonth(cm)+' fee':'Fees'}</span>
         ${showFee ? `<span class="big"><span class="pill ${tone(f.status)}" style="font-size:.95rem">${f.status}</span></span>
